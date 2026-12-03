@@ -1,0 +1,88 @@
+# Build, test and pack ip-address on GitHub Actions.
+# Upstream has no GitHub Actions CI (only .circleci/config.yml, which runs the
+# mocha suite through ./coverage.sh -> `nyc mocha`); this workflow mirrors it:
+# `npm ci`, the project's own `npm run build` (tsc) and `npm test` (mocha),
+# then `npm pack`, which re-runs `prepack` -> build.
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "mocha --grep pattern selecting tests to run; empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    name: build-test-pack (node 20)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # The public tarball was packed with Node 20.5.1.
+          node-version: "20.5.1"
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Test
+        run: |
+          echo "=== Testing with Node 20 ==="
+          node --version
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            npx mocha --grep "${{ inputs.test-filter }}"
+          else
+            npm test
+          fi
+      - name: Pack
+        run: |
+          # The public tarball was packed with npm 10.1.0.
+          npm install -g npm@10.1.0
+          npm --version
+          mkdir -p pack-out
+          npm pack --pack-destination pack-out
+          ls -la pack-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-tarball
+          path: pack-out/*.tgz
+          if-no-files-found: error
+
+  test-node12:
+    name: test (node 12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # Install dev dependencies with the release toolchain (lockfileVersion 3
+      # needs npm >= 7), then run the same mocha suite on Node 12 (engines: >= 12).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.5.1"
+          cache: npm
+      - name: Install
+        run: |
+          npm ci
+          # typescript 5.x (lockfile) uses `??` in its own code and cannot load
+          # on Node 12; ts-node needs a compiler that runs there, so this leg
+          # transpiles the tests with typescript 4.9.5 (last line supporting
+          # Node 12). The published dist is still built with the lockfile's
+          # typescript on Node 20 in the build job.
+          npm install --no-save typescript@4.9.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "12"
+          cache: npm
+      - name: Test
+        run: |
+          echo "=== Testing with Node 12 ==="
+          node --version
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            ./node_modules/.bin/mocha --grep "${{ inputs.test-filter }}"
+          else
+            ./node_modules/.bin/mocha
+          fi
